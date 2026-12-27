@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tele2Drive</title>
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topo">
+  <div class="marca"><img src="icon.png" alt=""><div><b>Tele2Drive</b><small>Telegram drive for CasaOS</small></div></div>
+  <div class="usuario" id="user"></div>
+  <button class="sec oculto" id="signOut">Lock page</button>
+</header>
+<main>
+<p class="aviso oculto" id="offline" role="alert">The Tele2Drive service is not answering. Check that the SSH tunnel is still open.</p>
+
+<form class="cartao oculto" id="gate">
+  <h1 id="gateTitle"></h1>
+  <p class="sub" id="gateHint"></p>
+  <label>Password<input type="password" id="gatePass" required></label>
+  <label id="gateRepeatBox">Repeat password<input type="password" id="gateRepeat" autocomplete="new-password"></label>
+  <div class="acoes"><button class="prim" id="gateButton"></button></div>
+</form>
+
+<div class="tela oculto" id="app">
+  <p class="aviso">Keep a second copy of anything important. Telegram is not a backup service.</p>
+  <p class="aviso oculto" id="problem" role="alert"></p>
+
+  <section class="cartao" id="keyCard">
+    <h1>1. Telegram app key</h1>
+    <p class="sub">Create an app at <a href="https://my.telegram.org/apps" target="_blank" rel="noreferrer">my.telegram.org</a> under API development tools, then copy both values here.</p>
+    <form id="keyForm">
+      <div class="linha">
+        <label>api_id<input id="apiId" inputmode="numeric" autocomplete="off" required></label>
+        <label class="largo">api_hash<input id="apiHash" type="password" autocomplete="off" required></label>
+      </div>
+      <div class="acoes"><button class="prim">Check and save key</button></div>
+    </form>
+  </section>
+
+  <section class="cartao" id="loginCard">
+    <h1>2. Sign in to Telegram</h1>
+    <div id="loginStart">
+      <div class="acoes"><button class="prim" id="qrStart">Sign in with QR code</button><button class="sec" id="changeKey">Change app key</button></div>
+      <form id="phoneForm">
+        <label>Or phone number, with country code<input id="phone" inputmode="tel" autocomplete="off" placeholder="+15550000000" required></label>
+        <div class="acoes"><button class="sec">Send code</button></div>
+      </form>
+    </div>
+    <div class="qrcartao linha" id="loginQr">
+      <div class="qrbox"><img id="qrImg" alt="Telegram sign-in QR code"><div class="qrcarr" id="qrWait">Loading…</div></div>
+      <ol class="passos"><li>Open Telegram on your phone</li><li>Go to <b>Settings › Devices › Link Desktop Device</b></li><li>Scan this code</li></ol>
+    </div>
+    <form id="codeForm"><label>Code Telegram sent you<input id="code" inputmode="numeric" autocomplete="off" required></label><div class="acoes"><button class="prim">Continue</button></div></form>
+    <form id="twofaForm"><label>Your Telegram two-step verification password<input id="twofa" type="password" autocomplete="off" required></label><div class="acoes"><button class="prim">Sign in</button></div></form>
+    <p class="erro-inline oculto" id="loginError" role="alert"></p>
+    <div class="acoes"><button class="sec" id="loginCancel">Cancel</button></div>
+  </section>
+
+  <div id="main" class="tela">
+    <section class="disco montado">
+      <div class="disco-icone"><img src="icon.png" alt=""></div>
+      <div class="disco-info"><h2>Connected</h2>
+        <p class="sub">The drive appears in CasaOS › Files, under Location, within a minute. On the server it is <b>/mnt/tele2drive</b>.</p>
+        <small id="usage"></small></div>
+    </section>
+    <section class="cartao"><h2>Transfers</h2><div class="atividade" id="transfers"></div></section>
+
+    <section class="cartao">
+      <h2>Import files already in Telegram</h2>
+      <p class="sub">Files from the chats you choose appear in a folder named after the chat. Nothing is uploaded again, and deleting them from the drive never deletes them from the chat.</p>
+      <div class="acoes"><button class="sec" id="loadChats">Choose chats</button><button class="prim" id="syncRun">Import now</button></div>
+      <div id="chatBox" class="oculto tela">
+        <input id="chatFilter" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
+        <div class="convs" id="chats"></div>
+        <div class="acoes"><button class="sec" id="saveChats">Save selection</button></div>
+      </div>
+      <label class="chave"><input type="checkbox" id="syncAuto"> Import new files automatically every
+        <select id="syncEvery" aria-label="Interval"><option value="15">15 minutes</option><option value="60">hour</option><option value="360">6 hours</option><option value="1440">day</option></select></label>
+      <p class="dica" id="syncStatus"></p>
+    </section>
+
+    <section class="cartao">
+      <h2>File encryption (optional)</h2>
+      <p class="sub" id="encStatus"></p>
+      <form id="encSetup">
+        <p class="aviso">If you forget this password, encrypted files are lost for good. After a server restart you have to enter it here again before the drive can use encrypted files.</p>
+        <div class="linha"><label>Password<input type="password" id="enc1" autocomplete="new-password" required></label><label>Repeat<input type="password" id="enc2" autocomplete="new-password" required></label></div>
+        <div class="acoes"><button class="sec">Turn on encryption</button></div></form>
+      <form id="encUnlock"><label>Encryption password<input type="password" id="encPass" autocomplete="off" required></label><div class="acoes"><button class="prim">Unlock</button></div></form>
+      <div class="acoes"><button class="sec" id="encToggle"></button></div>
+    </section>
+
+    <section class="cartao">
+      <h2>File list and account</h2>
+      <p class="sub" id="backupStatus"></p>
+      <div class="acoes"><button class="sec" id="backup">Back up file list now</button><button class="perigo" id="logout">Sign out of Telegram</button></div>
+    </section>
+  </div>
+  <section class="cartao"><details><summary>Log</summary><pre class="log" id="log"></pre></details></section>
+</div>
+</main>
+<footer class="rodape"><span>Unofficial, based on Xerife TeleDisco by Xerife Tech and Tele2Drive by dimzfrantic. Not affiliated with Telegram.</span><span id="version"></span></footer>
+<div id="toast" class="toast oculto" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

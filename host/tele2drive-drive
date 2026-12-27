@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Shows Tele2Drive as a drive in CasaOS, through the rclone service CasaOS uses for Google Drive & co.
+#   tele2drive-drive add      register the drive and mount it
+#   tele2drive-drive check    (timer) mount it again when it is missing; does nothing after "Eject"
+#   tele2drive-drive remove   unmount and unregister
+#   tele2drive-drive status
+set -euo pipefail
+NAME=tele2drive; MNT=${T2D_MNT:-/mnt/tele2drive}; URL=http://127.0.0.1:8978
+SOCK=${T2D_SOCK:-/var/run/rclone/rclone.sock}; TOKEN=/etc/tele2drive/container/webdav.token
+CACHE=/var/lib/tele2drive/cache
+
+# Request bodies go through stdin, so the token never shows up in the process list.
+rc() { curl -sS --max-time 60 --fail-with-body --unix-socket "$SOCK" -H 'Content-Type: application/json' --data-binary @- "http://localhost/$1"; }
+registered() { rc config/listremotes <<<'{}' | jq -e --arg n "$NAME" '(.remotes // []) | index($n) != null' >/dev/null; }
+listed()     { rc mount/listmounts <<<'{}' | jq -e --arg m "$MNT" 'any(.mountPoints[]?; .MountPoint == $m)' >/dev/null; }
+mounted()    { grep -q " $MNT fuse.rclone " /proc/self/mounts; }
+ready()      { curl -fsS --max-time 5 "$URL/healthz" | jq -e '.ready' >/dev/null; }
+
+register() {
+  jq -n --arg n "$NAME" --arg u "$URL/dav" --rawfile t "$TOKEN" \
+    '{name:$n,type:"webdav",parameters:{url:$u,vendor:"owncloud",bearer_token:($t|rtrimstr("\n")),username:"Tele2Drive",config_is_local:"false"}}' \
+    | rc config/create >/dev/null
+}
+mount_it() {
+  # The cache lives on its own 20 GB volume: a huge copy can fill that, but never the server's disk.
+  local d
+  for d in "$CACHE" "${T2D_RCLONE_CACHE:-/tmp/rclone}"/{vfs,vfsMeta}/tele2drive; do
+    mountpoint -q "$d" || { echo "cache volume $d is not mounted" >&2; return 1; }
+  done
+  # Leftovers of a restarted rclone, or of someone unmounting it by hand.
+  if listed; then jq -n --arg m "$MNT" '{mountPoint:$m}' | rc mount/unmount >/dev/null 2>&1 || true; fi
+  if mounted; then umount -l "$MNT"; fi
+  mkdir -p "$MNT"
+  chattr +i "$MNT" 2>/dev/null || true      # while unmounted, nothing can be written "into the drive" by mistake
+  # Files belong to user 1000, the user CasaOS apps such as Jellyfin run as. Times are in nanoseconds.
+  jq -n --arg f "$NAME:" --arg m "$MNT" '{fs:$f,mountPoint:$m,mountOpt:{AllowOther:true},vfsOpt:{
+      CacheMode:3, CacheMaxSize:16106127360, CacheMaxAge:86400000000000, WriteBack:30000000000,
+      DirCacheTime:15000000000, PollInterval:0, ChunkSize:16777216, ChunkSizeLimit:268435456,
+      UID:1000, GID:1000, Umask:2}}' | rc mount/mount >/dev/null
+  echo "mounted at $MNT"
+}
+
+case "${1:-status}" in
+  add)    registered || register; if ready; then listed && mounted || mount_it; else echo "registered; it is mounted once you have signed in to Telegram"; fi ;;
+  check)  registered || exit 0
+          listed && mounted && exit 0
+          ready || exit 0
+          mount_it ;;
+  remove) if listed; then jq -n --arg m "$MNT" '{mountPoint:$m}' | rc mount/unmount >/dev/null; fi
+          if mounted; then umount -l "$MNT"; fi
+          if registered; then jq -n --arg n "$NAME" '{name:$n}' | rc config/delete >/dev/null; fi
+          if [ -d "$MNT" ]; then chattr -i "$MNT" 2>/dev/null || true; rmdir "$MNT"; fi
+          echo removed ;;
+  status) for t in registered listed mounted ready; do if $t 2>/dev/null; then echo "$t: yes"; else echo "$t: no"; fi; done ;;
+  *) sed -n 2,7p "$0"; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+{
+  "name": "tele2drive-casaos-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram-backed drive server for CasaOS",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "big-integer": "^1.6.52",
+    "qrcode": "^1.5.4",
+    "telegram": "^2.26.0"
+  }
+}

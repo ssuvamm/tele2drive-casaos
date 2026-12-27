@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci --omit=optional --ignore-scripts && rm -rf node_modules/bufferutil node_modules/utf-8-validate && cp -r ../shims/* node_modules/
+        working-directory: server
+      - run: node --test test/*.test.js
+      - run: for f in host/install.sh host/uninstall.sh host/tele2drive-drive; do bash -n "$f" || exit 1; done && docker build -t tele2drive-casaos .

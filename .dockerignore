@@ -1,0 +1,7 @@
+server/node_modules
+test
+host
+docs
+.git*
+*.md
+*.bat

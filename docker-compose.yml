@@ -1,0 +1,21 @@
+name: tele2drive
+services:
+  tele2drive:
+    build: .
+    image: tele2drive-casaos:local
+    container_name: tele2drive
+    restart: unless-stopped
+    # Only this server can reach it. Open the page through an SSH tunnel.
+    ports: ["127.0.0.1:8978:8978"]
+    volumes:
+      - /DATA/AppData/tele2drive/data:/data
+      - /etc/tele2drive/container:/run/tele2drive:ro
+    # Nothing special is needed: no root, no FUSE, no extra privileges.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    pids_limit: 200
+    stop_grace_period: 15s
+    logging: { driver: json-file, options: { max-size: 5m, max-file: "3" } }

@@ -1,0 +1,7 @@
+[Unit]
+Description=Mount Tele2Drive in CasaOS when it is missing
+After=rclone.service docker.service
+RequiresMountsFor=/var/lib/tele2drive/cache /tmp/rclone/vfs/tele2drive /tmp/rclone/vfsMeta/tele2drive
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tele2drive-drive check
