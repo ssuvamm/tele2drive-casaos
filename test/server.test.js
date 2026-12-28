@@ -116,6 +116,33 @@ test('failed and interrupted uploads leave the old file in place', async () => {
   await s.kill();
 });
 
+test('a retried upload ends the stuck one it replaces', async () => {
+  const s = await signedIn(); s.flag('stuck', true);
+  const first = s.put('/r.txt', 'old attempt'); await s.until(() => fs.existsSync(path.join(s.root, 'fake/waiting')), 'stuck');
+  s.flag('stuck', false);
+  assert.equal((await s.put('/r.txt', 'new attempt')).status, 201);
+  assert.ok((await first).status >= 500);
+  assert.equal((await s.dav('GET', '/r.txt')).body.toString(), 'new attempt');
+  assert.equal((await s.api('GET', '/state')).status, 200); assert.equal(s.msgs().length, 1);
+  await s.kill();
+});
+test('an upload whose client left is ended, and extra uploads are told to come back later', async () => {
+  const s = await signedIn(), count = (n) => { try { return fs.readFileSync(path.join(s.root, 'fake', n), 'utf8').length; } catch { return 0; } };
+  s.flag('stuck', true); s.flag('limited', true);
+  const body = Buffer.alloc(3 << 20, 1);
+  const r = http.request({ port: s.port, host: '127.0.0.1', method: 'PUT', path: '/dav/gone.bin', headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Length': body.length } }); r.on('error', () => {}); r.end(body);
+  await s.until(() => fs.existsSync(path.join(s.root, 'fake/waiting')), 'stuck');
+  const busy = await s.put('/other.txt', 'x'); assert.equal(busy.status, 503); assert.equal(busy.headers['retry-after'], '60');
+  r.destroy(); await s.until(() => count('ended') === 1, 'the abandoned upload ends');
+  s.flag('stuck', false);
+  await s.until(async () => (await s.put('/other.txt', 'x')).status === 201, 'free again');
+  assert.equal((await s.dav('GET', '/gone.bin')).status, 404); assert.equal(s.msgs().length, 1);
+  s.flag('limited', false); s.flag('stuck', true);
+  const many = Array.from({ length: 6 }, (_, i) => s.put(`/m${i}`, 'x').catch(() => {}));
+  await s.until(() => count('waiting') === 7, 'six are waiting');
+  assert.equal((await s.put('/m-extra', 'x')).status, 503);
+  s.flag('stuck', false); await s.kill(); await Promise.all(many);
+});
 test('a new install restores the file list and never overwrites the backup with an empty one', async () => {
   const s = await signedIn(); await s.put('/keep', 'me');
   const bk = path.join(s.root, 'fake/backups-A');

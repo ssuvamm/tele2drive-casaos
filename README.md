@@ -47,6 +47,9 @@ The files are then in `/mnt/tele2drive`. They belong to user 1000. Do not put da
 
 ## Good to know
 
+- **Telegram slows down uploads of accounts without Premium.** The allowance is not published. During one large copy the
+  speed fell from about 6 MB/s to 32 KB/s after roughly 100 GB. The drive waits as Telegram asks and carries on by
+  itself; reading still worked. The log then says `Telegram is limiting the upload speed`.
 - Copies go to a 20 GB cache volume first and are uploaded about 30 seconds after a file is closed. Until then the
   file exists only on the server. A copy that does not fit in the cache fails with an error; copy big sets in batches.
 - **Eject** in CasaOS removes the drive until you run `sudo tele2drive-drive add`.

@@ -235,7 +235,7 @@ function deleteUnused(parts) {
 
 const dav = new DAV({
   index,
-  storage: { newUpload: (o) => { requireReady(); return storage.newUpload(o); }, readRange: (...a) => { requireReady(); return storage.readRange(...a); }, deleteMessages: async (...a) => storage && storage.deleteMessages(...a) },
+  storage: { uploadsLimited: () => !!storage && storage.uploadsLimited(), newUpload: (o) => { requireReady(); return storage.newUpload(o); }, readRange: (...a) => { requireReady(); return storage.readRange(...a); }, deleteMessages: async (...a) => storage && storage.deleteMessages(...a) },
   prefix: '/dav',
   token: davToken,
   log: (...a) => log('[drive]', ...a),

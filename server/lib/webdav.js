@@ -1,4 +1,6 @@
 'use strict';
+const MAX_PUTS = 6;               // uploads at once; one while Telegram limits the speed
+const READ_FIRST = 8 * 1024 * 1024; // smaller files are read completely before sending
 const crypto = require('crypto');
 const path = require('path');
 const { norm, parentOf, baseOf, tagOf } = require('./index-store');
@@ -32,6 +34,7 @@ class DAV {
     this.hooks = hooks || {};
     this.log = log || (() => {});
     this.transfers = new Map();
+    this.putting = new Map(); // path -> stops the upload that is writing it
   }
 
   _authorized(req) {
@@ -89,7 +92,7 @@ class DAV {
   fail(res, e) {
     const map = { ENOENT: 404, EEXIST: 412, EISDIR: 405, ENOTDIR: 409, EPERM: 403, EACCES: 403, EINVAL: 400, EUNAVAILABLE: 503 };
     const code = map[e && e.code] || 500;
-    if (code === 500) this.log('[webdav] error:', e && (e.stack || e.message));
+    if (code === 500 && !/^Upload cancelled/.test((e && e.message) || '')) this.log('[webdav] error:', e && (e.stack || e.message));
     if (!res.headersSent) res.writeHead(code, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(String((e && e.message) || e));
   }
@@ -230,6 +233,13 @@ class DAV {
     const existing = this.index.get(p);
     if (existing && existing.type === 'dir') { await this.readBody(req); res.writeHead(405); return res.end(); }
 
+    // Better a clear "later" (rclone keeps the file and tries again) than many uploads that all time out.
+    const limit = this.storage.uploadsLimited() ? 1 : MAX_PUTS;
+    if (!this.putting.has(p) && this.putting.size >= limit) {
+      res.writeHead(503, { 'Retry-After': '60', Connection: 'close' });
+      return res.end('Busy: other files are being sent to Telegram');
+    }
+
     const name = baseOf(p);
     const cl = req.headers['content-length'];
     const total = cl !== undefined && /^\d+$/.test(cl) ? Number(cl) : null;
@@ -239,8 +249,23 @@ class DAV {
     const tid = crypto.randomBytes(4).toString('hex');
     this.transfers.set(tid, { type: 'upload', name, done: 0, total: total || 0 });
     let ref = null, upload = null, inPart = 0, sentBefore = 0, aborted = false;
-    req.on('aborted', () => { aborted = true; });
+    const stop = () => { aborted = true; if (upload) upload.cancel(); };
+    req.on('aborted', stop);
+    // rclone tries again after a timeout. While the old attempt waits for Telegram it cannot see that its client left,
+    // so the new attempt ends it; otherwise both would share the bandwidth and pile up.
+    let replaced = false;
+    const replace = () => { replaced = true; stop(); };
+    if (this.putting.has(p)) this.putting.get(p)();
+    this.putting.set(p, replace);
+    // Seen only once the whole body was read, hence READ_FIRST: the client left without waiting for the answer.
+    res.on('close', () => { if (!res.writableEnded) replace(); });
     try {
+      let body = req;
+      if (total !== null && total <= READ_FIRST) {
+        body = [];
+        for await (const chunk of req) body.push(chunk);
+        if (aborted) throw new Error('Upload cancelled');
+      }
       ref = this.hooks.channelFor ? await this.hooks.channelFor(p) : null;
       const open = () => {
         upload = this.storage.newUpload({
@@ -262,8 +287,9 @@ class DAV {
         parts.push(x);
         upload = null;
       };
-      for await (let chunk of req) {
+      for await (let chunk of body) {
         while (chunk.length) {
+          if (aborted) throw new Error('Upload cancelled');
           if (!upload) open();
           const take = Math.min(chunk.length, PART_SIZE - inPart);
           await upload.write(chunk.subarray(0, take));
@@ -274,6 +300,7 @@ class DAV {
       }
       if (aborted || req.aborted) throw new Error('Upload cancelled');
       if (upload && inPart > 0) await close();
+      if (replaced) throw new Error('Upload cancelled');
       const received = parts.reduce((a, x) => a + x.size, 0);
       if (total !== null && received !== total) throw new Error(`Incomplete upload: ${received} of ${total} bytes`);
     } catch (e) {
@@ -283,6 +310,7 @@ class DAV {
       return this.fail(res, e);
     } finally {
       this.transfers.delete(tid);
+      if (this.putting.get(p) === replace) this.putting.delete(p);
     }
     const size = parts.reduce((a, x) => a + x.size, 0);
     // rclone sends the file's own date in this header (ownCloud convention).

@@ -49,3 +49,31 @@ test('stopping a download early does not crash the process', async () => {
   for await (const b of m.t.readRange({ msgId: 1 }, 0, data.length - 1)) if (++n === 2 && b) break;
   await new Promise((r) => setTimeout(r, 100));
 });
+test('when Telegram says wait, all uploads wait together and nothing is lost', async () => {
+  const t = new TelegramStorage({ apiId: 1, apiHash: 'x'.repeat(32), session: '', log: (m) => logs.push(m) }), logs = [], got = new Map();
+  let until = 0, sends = 0, refused = 0; t.peer = 'peer';
+  t.client = { session: { dcId: 2 }, getSender: async () => ({ send: async (r) => {
+    sends++; await new Promise((r) => setTimeout(r, 5));
+    if (sends === 8) until = Date.now() + 600;
+    if (Date.now() < until) { refused++; throw Object.assign(new Error('wait'), { seconds: 0.6 }); }
+    const k = String(r.fileId); if (!got.has(k)) got.set(k, new Map()); got.get(k).set(r.filePart, Buffer.from(r.bytes));
+  } }), sendFile: async (_p, o) => { const m = got.get(String(o.file.id)), b = Buffer.concat([...m.keys()].sort((a, b) => a - b).map((k) => m.get(k))); got.set(o.file.name, b); return { id: 1, media: { document: { size: b.length } } }; } };
+  const files = [1, 2, 3, 4].map((i) => ({ name: 'f' + i, data: crypto.randomBytes(4 << 20) }));
+  await Promise.all(files.map(async ({ name, data }) => { const u = t.newUpload({ name, size: data.length }); await u.write(data); await u.finish(''); }));
+  for (const { name, data } of files) assert.ok(got.get(name).equals(data));
+  assert.ok(refused >= 1 && refused <= 6, `refused ${refused}`); assert.equal(sends, 32 + refused);
+  assert.equal(logs.length, 1); assert.ok(t._up.slots < 6 && t._up.busy === 0 && !t._up.queue.length);
+});
+test('a cancelled upload sends nothing more', async () => {
+  const t = new TelegramStorage({ apiId: 1, apiHash: 'x'.repeat(32), session: '', log() {} }); let sends = 0; t.peer = 'peer';
+  t.client = { session: { dcId: 2 }, getSender: async () => ({ send: async () => { sends++; throw Object.assign(new Error('wait'), { seconds: 0.2 }); } }) };
+  const u = t.newUpload({ name: 'x', size: 8 << 20 }), w = u.write(Buffer.alloc(8 << 20)); await new Promise((r) => setTimeout(r, 100));
+  u.cancel(); const n = sends; await assert.rejects(w, /cancelled/);
+  await new Promise((r) => setTimeout(r, 700)); assert.equal(sends, n); assert.equal(t._up.busy, 0);
+});
+test('reading waits out a speed limit instead of failing', async () => {
+  const t = new TelegramStorage({ apiId: 1, apiHash: 'x'.repeat(32), session: '', log() {} }); let n = 0;
+  t._message = async () => ({}); t._location = () => ({ dcId: 2, loc: null });
+  t.client = { getSender: async () => ({}), invokeWithSender: async () => { if (++n < 9) throw Object.assign(new Error('wait'), { seconds: 0.01 }); return { bytes: Buffer.from('ok') }; } };
+  assert.equal((await t._getChunk({ msgId: 1 }, 0, {})).toString(), 'ok'); assert.equal(t._down.busy, 0);
+});

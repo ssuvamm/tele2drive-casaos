@@ -17,14 +17,15 @@ class Fake {
   async signIn(code) { if (code === '2fa') return { needPassword: true }; this.acct = String(code); return {}; }
   async checkPassword(p) { if (p !== 'pw') throw Object.assign(new Error('x'), { errorMessage: 'PASSWORD_HASH_INVALID' }); this.acct = 'A'; }
   async logout() {}
+  uploadsLimited() { return flag('limited'); }
   async ensureChannel() { const n = f('chan-' + this.acct), created = !fs.existsSync(n); if (created) fs.mkdirSync(n); return { id: this.acct, hash: '1', title: 't', created }; }
   dir(ref) { return f('chan-' + (ref ? ref.id : this.acct)); }
   newUpload({ name, size, encrypt }) {
-    const c = encrypt ? require('../server/lib/crypto').newCipher(encrypt) : null, b = []; const me = this;
+    const c = encrypt ? require('../server/lib/crypto').newCipher(encrypt) : null, b = []; const me = this; let cancel; const cancelled = new Promise((r) => { cancel = r; });
     return {
-      async write(x) { b.push(Buffer.from(c ? c.encrypt(x) : x)); if (flag('slow')) await new Promise((r) => setTimeout(r, 50)); },
+      async write(x) { if (flag('stuck')) { fs.appendFileSync(f('waiting'), 'x'); await cancelled; fs.appendFileSync(f('ended'), 'x'); throw new Error('Upload cancelled'); } b.push(Buffer.from(c ? c.encrypt(x) : x)); if (flag('slow')) await new Promise((r) => setTimeout(r, 50)); },
       async finish() { if (flag('failup')) throw new Error('fail'); const d = Buffer.concat(b); if (size >= 0 && d.length !== size) throw new Error('short'); const id = next(); fs.writeFileSync(path.join(me.dir(), id + ''), d); return { msgId: id, size: d.length, iv: c && c.iv }; },
-      cancel() {},
+      cancel() { cancel(); },
     };
   }
   async *readRange(p, s, e) { let d = fs.readFileSync(path.join(this.dir(p.chat), p.msgId + '')).subarray(s, e + 1); if (p.iv) d = require('../server/lib/crypto').applyCTR(this.key, p.iv, s, d); for (let o = 0; o < d.length; o += 1048576) yield d.subarray(o, o + 1048576); }

@@ -14,7 +14,9 @@ const NO_ANSWER_MS = 120 * 1000; // a piece without an answer for this long is s
 const CHUNK = 1024 * 1024;
 const UP_PART = 512 * 1024;
 const UP_BIG = 10 * 1024 * 1024;
-const UP_PARALLEL = 6;
+const UP_PARALLEL = 6; // pieces on their way at once, all uploads together
+const DOWN_PARALLEL = 16;
+const DOWN_WAIT_MS = 4 * 60 * 1000; // a reader is told about a failure after waiting this long
 const PART_SIZE = 1900 * 1024 * 1024;
 
 const EXT_MIME = {
@@ -30,6 +32,38 @@ function withTimeout(p, ms, what) {
   return Promise.race([p, new Promise((_, rej) => {
     t = setTimeout(() => rej(Object.assign(new Error(`No answer from Telegram (${what})`), { stalled: true })), ms);
   })]).finally(() => clearTimeout(t));
+}
+
+/**
+ * Keeps to the speed Telegram allows. When it answers "wait N seconds", everything in the queue waits, not only the
+ * piece that got the answer: pieces sent meanwhile are refused too and only make the wait longer.
+ */
+class Pace {
+  constructor(parallel, onWait) { this.max = this.slots = parallel; this.onWait = onWait; this.busy = 0; this.good = 0; this.until = 0; this.queue = []; this.timer = null; }
+  turn() { return new Promise((r) => { this.queue.push(r); this._next(); }); }
+  done(ok) {
+    this.busy--;
+    if (ok && this.slots < this.max && ++this.good >= 40) { this.slots++; this.good = 0; }
+    this._next();
+  }
+  wait(seconds) {
+    const now = Date.now();
+    if (now >= this.until) this.slots = Math.max(1, Math.floor(this.slots / 2)); // once per pause
+    this.good = 0;
+    this.until = Math.max(this.until, now + seconds * 1000 + 250);
+    if (this.onWait) this.onWait(seconds);
+  }
+  _next() {
+    while (this.queue.length && this.busy < this.slots) {
+      const ms = this.until - Date.now();
+      if (ms > 0) {
+        if (!this.timer) this.timer = setTimeout(() => { this.timer = null; this._next(); }, ms);
+        return;
+      }
+      this.busy++;
+      this.queue.shift()();
+    }
+  }
 }
 
 /**
@@ -102,7 +136,18 @@ class TelegramStorage {
     this.key = null;
     this._msgCache = new Map();
     this._login = null;
+    const said = {};
+    const note = (what) => (s) => {
+      if (Date.now() - (said[what] || 0) < 600000) return;
+      said[what] = Date.now();
+      this.log(`Telegram is limiting the ${what} speed of this account, waiting as asked (${s} s this time)`);
+    };
+    this._up = new Pace(UP_PARALLEL, note('upload'));
+    this._down = new Pace(DOWN_PARALLEL, note('download'));
   }
+
+  /** True while Telegram is making uploads wait (and for a minute after). */
+  uploadsLimited() { return this._up.until > 0 && Date.now() < this._up.until + 60000; }
 
   sessionString() { return this.client.session.save(); }
   async connect() { await this.client.connect(); }
@@ -294,23 +339,28 @@ class TelegramStorage {
     const sendPart = (i, bytes, total) => {
       const p = (async () => {
         for (let attempt = 0; ; attempt++) {
-          if (cancelled) throw new Error('Upload cancelled');
-          let sender;
+          let sender, ok = false;
+          await tg._up.turn();
           try {
+            if (cancelled) throw new Error('Upload cancelled');
             sender = await withTimeout(tg.client.getSender(tg.client.session.dcId), NO_ANSWER_MS, 'connect');
-            await withTimeout(sender.send(big
+            const r = await withTimeout(sender.send(big
               ? new Api.upload.SaveBigFilePart({ fileId, filePart: i, fileTotalParts: total, bytes })
               : new Api.upload.SaveFilePart({ fileId, filePart: i, bytes })), NO_ANSWER_MS, 'upload');
+            if (r === false) throw new Error('Telegram did not keep a piece');
+            ok = true;
             sent += bytes.length;
             if (onProgress) onProgress(sent);
             return;
           } catch (e) {
             if (cancelled) throw e;
             if (e.stalled) tg._stalled(sender);
-            if (e.seconds) { await new Promise((r) => setTimeout(r, Math.min(e.seconds, 60) * 1000)); continue; }
-            if (attempt < 6) { await new Promise((r) => setTimeout(r, 800 * (attempt + 1))); continue; }
-            throw e;
+            if (e.seconds) { tg._up.wait(e.seconds); attempt--; continue; }
+            if (attempt >= 6) throw e;
+          } finally {
+            tg._up.done(ok);
           }
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
         }
       })();
       flying.add(p);
@@ -457,8 +507,10 @@ class TelegramStorage {
   }
 
   async _getChunk(part, offset, state) {
+    const started = Date.now();
     for (let attempt = 0; attempt < 5; attempt++) {
-      let sender;
+      let sender, ok = false;
+      await this._down.turn();
       try {
         const msg = await this._message(part, attempt > 0 && !!state.refRefresh);
         const { dcId: docDc, loc } = this._location(msg, part);
@@ -470,6 +522,7 @@ class TelegramStorage {
           precise: false,
           cdnSupported: false,
         }), sender), 60000, 'download');
+        ok = true;
         return Buffer.from(r.bytes);
       } catch (e) {
         const m = e.errorMessage || '';
@@ -477,10 +530,17 @@ class TelegramStorage {
         if (e.stalled) this._stalled(sender);
         if (m.startsWith('FILE_REFERENCE')) { state.refRefresh = true; continue; }
         if (e.newDc || m.startsWith('FILE_MIGRATE')) { state.dcId = e.newDc; continue; }
-        if (e.seconds) { await new Promise((r) => setTimeout(r, Math.min(e.seconds, 30) * 1000)); continue; }
-        if (attempt < 4) { await new Promise((r) => setTimeout(r, 500 * (attempt + 1))); continue; }
-        throw e;
+        if (e.seconds) {
+          this._down.wait(e.seconds);
+          if (Date.now() - started + e.seconds * 1000 > DOWN_WAIT_MS) throw e;
+          attempt--;
+          continue;
+        }
+        if (attempt >= 4) throw e;
+      } finally {
+        this._down.done(ok);
       }
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
     }
     throw new Error('Download failed');
   }
@@ -608,4 +668,4 @@ async function validateKey(apiId, apiHash) {
   }
 }
 
-module.exports = { withTimeout, TelegramStorage, validateKey, mediaInfo, CHANNEL_TITLE, CHANNEL_MARK, INDEX_FILE_NAME, PART_SIZE };
+module.exports = { withTimeout, Pace, TelegramStorage, validateKey, mediaInfo, CHANNEL_TITLE, CHANNEL_MARK, INDEX_FILE_NAME, PART_SIZE };

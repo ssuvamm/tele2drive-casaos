@@ -26,6 +26,16 @@ and Telegram is connected. Eject deletes the registration, so the timer leaves i
 
 While unmounted, `/mnt/tele2drive` is immutable (`chattr +i`), so apps get an error instead of filling the server's disk.
 
+## Telegram's speed limit
+
+Telegram answers `FLOOD_PREMIUM_WAIT_N` when an account uploads faster than it allows. All uploads share one queue
+(`Pace`): one such answer pauses the whole queue for the full time and halves the number of pieces sent at once.
+Pausing only the refused piece is not enough, because the others are refused too and each refused piece is sent in vain.
+
+A waiting upload must not outlive its client. Files up to 8 MB are read completely first, so a closed connection is
+noticed; a new upload of the same path ends the old one. At most six uploads run at once, one while Telegram limits
+the speed. Others get `503`, and rclone keeps the file in its cache and tries again.
+
 ## Cache
 
 Writes go to rclone's cache and are uploaded 30 seconds after the file is closed. rclone cannot evict files that are
