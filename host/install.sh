@@ -47,6 +47,7 @@ install -m 0644 host/tele2drive-drive.service host/tele2drive-drive.timer /etc/s
 systemctl daemon-reload
 
 docker compose up -d --build --wait
+tele2drive-drive patience
 tele2drive-drive add
 systemctl enable -q --now tele2drive-drive.timer
 echo "Installed. Open the setup page through an SSH tunnel: http://localhost:8978"

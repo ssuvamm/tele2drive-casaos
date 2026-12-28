@@ -3,6 +3,7 @@
 #   tele2drive-drive add      register the drive and mount it
 #   tele2drive-drive check    (timer) mount it again when it is missing; does nothing after "Eject"
 #   tele2drive-drive remove   unmount and unregister
+#   tele2drive-drive patience give rclone's uploads more time (restarts rclone if nothing is using it)
 #   tele2drive-drive status
 set -euo pipefail
 NAME=tele2drive; MNT=${T2D_MNT:-/mnt/tele2drive}; URL=http://127.0.0.1:8978
@@ -40,6 +41,28 @@ mount_it() {
   echo "mounted at $MNT"
 }
 
+# rclone gives up when an answer takes over 5 minutes. Counted from the last byte it hands over, while many MB still
+# wait in network buffers: under Telegram's speed limit every larger file would fail at its end and start again.
+patience() {
+  local conf=/etc/systemd/system/rclone.service.d/tele2drive.conf busy others i
+  install -d -m 0755 "${conf%/*}"
+  printf '[Service]\nEnvironment=RCLONE_TIMEOUT=1h\n' > "$conf"; chmod 0644 "$conf"
+  systemctl daemon-reload
+  if [ "$(rc options/get <<<'{}' | jq .main.Timeout)" = 3600000000000 ]; then return 0; fi
+  others=$(rc mount/listmounts <<<'{}' | jq --arg m "$MNT" '[.mountPoints[]? | select(.MountPoint != $m)] | length')
+  busy=0
+  if listed; then busy=$(jq -n --arg f "$NAME:" '{fs:$f}' | rc vfs/stats | jq '.diskCache.uploadsInProgress + .diskCache.uploadsQueued'); fi
+  if [ "$others" != 0 ] || [ "$busy" != 0 ]; then
+    echo "rclone is in use ($others other drives, $busy uploads): the longer time limit starts with its next restart"; return 0
+  fi
+  local timer=tele2drive-drive.timer on=0   # its check must not mount at the same moment
+  if systemctl is-active -q $timer; then on=1; systemctl stop $timer; fi
+  systemctl restart rclone
+  for i in {1..30}; do if rc rc/noop <<<'{}' >/dev/null 2>&1; then break; fi; sleep 0.5; done
+  if registered && ready; then mount_it || true; fi
+  if [ $on = 1 ]; then systemctl start $timer; fi
+}
+
 case "${1:-status}" in
   add)    registered || register; if ready; then listed && mounted || mount_it; else echo "registered; it is mounted once you have signed in to Telegram"; fi ;;
   check)  registered || exit 0
@@ -51,6 +74,7 @@ case "${1:-status}" in
           if registered; then jq -n --arg n "$NAME" '{name:$n}' | rc config/delete >/dev/null; fi
           if [ -d "$MNT" ]; then chattr -i "$MNT" 2>/dev/null || true; rmdir "$MNT"; fi
           echo removed ;;
+  patience) patience ;;
   status) for t in registered listed mounted ready; do if $t 2>/dev/null; then echo "$t: yes"; else echo "$t: no"; fi; done ;;
-  *) sed -n 2,7p "$0"; exit 2 ;;
+  *) sed -n 2,8p "$0"; exit 2 ;;
 esac

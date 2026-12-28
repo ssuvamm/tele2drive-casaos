@@ -36,6 +36,12 @@ A waiting upload must not outlive its client. Files up to 8 MB are read complete
 noticed; a new upload of the same path ends the old one. At most six uploads run at once, one while Telegram limits
 the speed. Others get `503`, and rclone keeps the file in its cache and tries again.
 
+rclone waits 5 minutes for an answer, counted from the last byte it hands over. Up to 15 MB were seen waiting in network
+buffers at that moment, which take about 8 minutes at 32 KB/s, so larger files failed at their end and started again.
+Interim `102` replies do not reset that timer. The installer therefore sets `RCLONE_TIMEOUT=1h` for CasaOS's rclone
+service (`rclone.service.d/tele2drive.conf`). This applies to every cloud drive in CasaOS. rclone is restarted for it
+only when no other drive is mounted and nothing is being uploaded; otherwise it applies from its next restart.
+
 ## Cache
 
 Writes go to rclone's cache and are uploaded 30 seconds after the file is closed. rclone cannot evict files that are
