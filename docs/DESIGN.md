@@ -36,6 +36,11 @@ A waiting upload must not outlive its client. Files up to 8 MB are read complete
 noticed; a new upload of the same path ends the old one. At most six uploads run at once, one while Telegram limits
 the speed. Others get `503`, and rclone keeps the file in its cache and tries again.
 
+Telegram forgets uploaded pieces after a while and then refuses the finished file (`FILE_PART_1_MISSING`). Measured at
+32 KB/s: uploads of up to 43.9 minutes were accepted, one of about 45 was not. `PartSizer` therefore picks the size of
+each Telegram message so that it takes about 20 minutes at the last measured speed: 1.9 GB when it is fast, 32 MB at
+the least. An upload that will not make it in 40 minutes is ended after 5, and the next attempt uses smaller parts.
+
 rclone waits 5 minutes for an answer, counted from the last byte it hands over. Up to 15 MB were seen waiting in network
 buffers at that moment, which take about 8 minutes at 32 KB/s, so larger files failed at their end and started again.
 Interim `102` replies do not reset that timer. The installer therefore sets `RCLONE_TIMEOUT=1h` for CasaOS's rclone

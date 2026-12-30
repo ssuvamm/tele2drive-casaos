@@ -25,10 +25,30 @@ const MIME = {
   '.exe': 'application/octet-stream', '.apk': 'application/vnd.android.package-archive',
 };
 
+/**
+ * Decides how much of a file goes into one Telegram message. Telegram forgets uploaded pieces after about 45 minutes
+ * (measured: 43.9 were fine, 45.2 were not), so a message must be complete before that, however slow the upload is.
+ */
+const MB = 1024 * 1024, MIN = 60 * 1000;
+class PartSizer {
+  constructor(max) { this.max = max; this.rate = null; }
+  /** Bytes for the next message: what takes 20 minutes at the last known speed. */
+  size() { return this.rate === null ? this.max : Math.min(this.max, Math.max(32, Math.floor(this.rate * 20 * MIN / MB)) * MB); }
+  note(bytes, ms) { if (bytes >= 8 * MB) this.rate = bytes / Math.max(ms, 1); }
+  /** True when a message of `target` bytes cannot be ready in time; the next attempt then uses smaller ones. */
+  hopeless(bytes, target, ms) {
+    const sent = Math.max(bytes - 3 * MB, 1);   // the last pieces are still on their way
+    if (ms < 5 * MIN || ms * target / sent < 40 * MIN) return false;
+    this.rate = sent / ms;
+    return true;
+  }
+}
+
 class DAV {
   constructor({ index, storage, prefix = '/dav', token, hooks, log }) {
     this.index = index;
     this.storage = storage;
+    this.sizer = new PartSizer(PART_SIZE);
     this.prefix = prefix.replace(/\/$/, '');
     this.token = token || null;
     this.hooks = hooks || {};
@@ -248,7 +268,7 @@ class DAV {
     const parts = [];
     const tid = crypto.randomBytes(4).toString('hex');
     this.transfers.set(tid, { type: 'upload', name, done: 0, total: total || 0 });
-    let ref = null, upload = null, inPart = 0, sentBefore = 0, aborted = false;
+    let ref = null, upload = null, inPart = 0, partSize = 0, opened = 0, sentBefore = 0, aborted = false;
     const stop = () => { aborted = true; if (upload) upload.cancel(); };
     req.on('aborted', stop);
     // rclone tries again after a timeout. While the old attempt waits for Telegram it cannot see that its client left,
@@ -268,9 +288,12 @@ class DAV {
       }
       ref = this.hooks.channelFor ? await this.hooks.channelFor(p) : null;
       const open = () => {
+        partSize = this.sizer.size();
+        if (total !== null) partSize = Math.min(partSize, total - sentBefore);
+        opened = Date.now();
         upload = this.storage.newUpload({
           name: key ? `${crypto.randomBytes(8).toString('hex')}.bin` : name,
-          size: total === null ? -1 : Math.min(PART_SIZE, total - parts.length * PART_SIZE),
+          size: total === null ? -1 : partSize,
           ref,
           encrypt: key,
           onProgress: (n) => { const t = this.transfers.get(tid); if (t) t.done = sentBefore + n; },
@@ -281,6 +304,7 @@ class DAV {
         const i = parts.length;
         const caption = key ? '🔒 Tele2Drive encrypted file' : `📁 ${p}${i > 0 ? ` (part ${i + 1})` : ''}`;
         const r = await upload.finish(caption);
+        this.sizer.note(r.size, Date.now() - opened);
         sentBefore += r.size;
         const x = ref ? { msgId: r.msgId, size: r.size, chat: ref, owner: true } : { msgId: r.msgId, size: r.size };
         if (r.iv) x.iv = r.iv;
@@ -291,11 +315,15 @@ class DAV {
         while (chunk.length) {
           if (aborted) throw new Error('Upload cancelled');
           if (!upload) open();
-          const take = Math.min(chunk.length, PART_SIZE - inPart);
+          const take = Math.min(chunk.length, partSize - inPart);
           await upload.write(chunk.subarray(0, take));
           inPart += take;
           chunk = chunk.subarray(take);
-          if (inPart >= PART_SIZE) await close();
+          if (inPart >= partSize) await close();
+          else if (total !== null && this.sizer.hopeless(inPart, partSize, Date.now() - opened)) {
+            this.log('[webdav] too slow for one Telegram message, the next attempt uses smaller parts:', name);
+            throw Object.assign(new Error('Too slow for one Telegram message, try again: it will be sent in smaller parts'), { code: 'EUNAVAILABLE' });
+          }
         }
       }
       if (aborted || req.aborted) throw new Error('Upload cancelled');
@@ -305,6 +333,8 @@ class DAV {
       if (total !== null && received !== total) throw new Error(`Incomplete upload: ${received} of ${total} bytes`);
     } catch (e) {
       if (upload) upload.cancel();
+      // Learn from a slow failure too, or the next attempt would fail the same way.
+      if (upload && Date.now() - opened > 5 * MIN) this.sizer.note(inPart, Date.now() - opened);
       if (parts.length) this.storage.deleteMessages(parts, ref).catch(() => {});
       this.transfers.delete(tid);
       return this.fail(res, e);
@@ -376,4 +406,4 @@ class DAV {
   }
 }
 
-module.exports = { DAV };
+module.exports = { DAV, PartSizer };
